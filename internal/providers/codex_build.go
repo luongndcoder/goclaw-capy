@@ -14,6 +14,9 @@ import (
 // invalidFcIDChars matches characters not allowed in Responses API tool call IDs.
 var invalidFcIDChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
+// invalidFcNameChars matches characters not allowed in Responses API function_call names.
+var invalidFcNameChars = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
+
 // buildRequestBody converts internal ChatRequest to Responses API format.
 func (p *CodexProvider) buildRequestBody(req ChatRequest, stream bool) map[string]any {
 	model := req.Model
@@ -69,7 +72,7 @@ func (p *CodexProvider) buildRequestBody(req ChatRequest, stream bool) map[strin
 						"type":      "function_call",
 						"id":        callID,
 						"call_id":   callID,
-						"name":      tc.Name,
+						"name":      sanitizeCodexToolName(tc.Name),
 						"arguments": string(argsJSON),
 					})
 				}
@@ -210,4 +213,15 @@ func toFcID(id string) string {
 	// Replace invalid characters (e.g. colons from session keys) with underscores.
 	id = invalidFcIDChars.ReplaceAllString(id, "_")
 	return "fc_" + id
+}
+
+// sanitizeCodexToolName ensures function_call names match the Responses API
+// pattern ^[a-zA-Z0-9_.-]+$ (e.g. historical tool calls from other providers
+// containing colons like "gws-sheets:spreadsheets:batchUpdate").
+func sanitizeCodexToolName(name string) string {
+	s := invalidFcNameChars.ReplaceAllString(name, "_")
+	if s == "" {
+		return "unknown_tool"
+	}
+	return s
 }

@@ -1278,3 +1278,37 @@ func TestCodexProviderDoesNotRetryAfterVisibleOutput(t *testing.T) {
 
 	}
 }
+
+func TestCodexBuildRequestBody_SanitizesHistoricalToolCallNames(t *testing.T) {
+	p := NewCodexProvider("test", &staticTokenSource{token: "tok"}, "", "gpt-5.6-terra")
+
+	req := ChatRequest{
+		Messages: []Message{
+			{
+				Role: "assistant",
+				ToolCalls: []ToolCall{
+					{ID: "call_1", Name: "gws-sheets:spreadsheets:batchUpdate", Arguments: map[string]any{"a": 1}},
+					{ID: "call_2", Name: "", Arguments: map[string]any{}},
+					{ID: "call_3", Name: "valid.tool_name-1", Arguments: map[string]any{}},
+				},
+			},
+		},
+	}
+
+	body := p.buildRequestBody(req, false)
+	input, ok := body["input"].([]any)
+	if !ok || len(input) != 3 {
+		t.Fatalf("expected 3 input items, got %v", body["input"])
+	}
+
+	wants := []string{"gws-sheets_spreadsheets_batchUpdate", "unknown_tool", "valid.tool_name-1"}
+	for i, want := range wants {
+		item, ok := input[i].(map[string]any)
+		if !ok {
+			t.Fatalf("input[%d] is not map: %T", i, input[i])
+		}
+		if got := item["name"]; got != want {
+			t.Errorf("input[%d].name = %v, want %q", i, got, want)
+		}
+	}
+}
