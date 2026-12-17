@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/nextlevelbuilder/goclaw/internal/channels"
 )
 
 // markdownToWhatsApp converts Markdown-formatted LLM output to WhatsApp's native
@@ -21,6 +24,14 @@ func markdownToWhatsApp(text string) string {
 	codeBlocks := waExtractCodeBlocks(text)
 	text = codeBlocks.text
 
+	// Extract and protect inline code so bold/strike/link conversion below
+	// does not rewrite its content (e.g. `__init__`, `**kwargs`).
+	var inlineCodes []string
+	text = waInlineCodeRe.ReplaceAllStringFunc(text, func(m string) string {
+		inlineCodes = append(inlineCodes, waInlineCodeRe.FindStringSubmatch(m)[1])
+		return fmt.Sprintf("\x00IC%d\x00", len(inlineCodes)-1)
+	})
+
 	// Headers (##, ###, etc.) → *bold text* (WhatsApp has no header concept).
 	text = regexp.MustCompile(`(?m)^#{1,6}\s+(.+)$`).ReplaceAllString(text, "*$1*")
 
@@ -32,16 +43,18 @@ func markdownToWhatsApp(text string) string {
 
 	// Bold: **text** or __text__ → *text*
 	text = regexp.MustCompile(`\*\*(.+?)\*\*`).ReplaceAllString(text, "*$1*")
-	text = regexp.MustCompile(`__(.+?)__`).ReplaceAllString(text, "*$1*")
+	text = channels.ReplaceUnderscoreBold(text, "*", "*")
 
 	// Strikethrough: ~~text~~ → ~text~
 	text = regexp.MustCompile(`~~(.+?)~~`).ReplaceAllString(text, "~$1~")
 
-	// Inline code: `code` → ```code``` (WhatsApp has no inline code, only blocks).
-	text = regexp.MustCompile("`([^`]+)`").ReplaceAllString(text, "```$1```")
-
 	// List items: leading - or * → bullet •
 	text = regexp.MustCompile(`(?m)^[-*]\s+`).ReplaceAllString(text, "• ")
+
+	// Restore inline code: `code` → ```code``` (WhatsApp has no inline code, only blocks).
+	for i, code := range inlineCodes {
+		text = strings.ReplaceAll(text, fmt.Sprintf("\x00IC%d\x00", i), "```"+code+"```")
+	}
 
 	// Restore code blocks as ``` … ``` preserving original content.
 	for i, code := range codeBlocks.codes {
@@ -87,6 +100,9 @@ type waCodeBlockMatch struct {
 	codes []string
 }
 
+// waInlineCodeRe matches inline code spans.
+var waInlineCodeRe = regexp.MustCompile("`([^`]+)`")
+
 // waExtractCodeBlocks pulls fenced code blocks out of text and replaces them with
 // \x00CB{n}\x00 placeholders so other regex passes don't mangle their contents.
 func waExtractCodeBlocks(text string) waCodeBlockMatch {
@@ -123,6 +139,12 @@ func chunkText(text string, maxLen int) []string {
 		}
 		// Find the best split point: paragraph > line > space > hard cut.
 		cutAt := maxLen
+		for cutAt > 0 && !utf8.RuneStart(text[cutAt]) {
+			cutAt--
+		}
+		if cutAt == 0 {
+			cutAt = maxLen // maxLen shorter than one rune; keep making progress
+		}
 		if idx := strings.LastIndex(text[:maxLen], "\n\n"); idx > 0 {
 			cutAt = idx
 		} else if idx := strings.LastIndex(text[:maxLen], "\n"); idx > 0 {
