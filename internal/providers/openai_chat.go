@@ -323,7 +323,7 @@ func normalizeMistralToolCallID(id string) string {
 // wireToolCallID dispatches to Mistral-specific normalization (9-char alnum)
 // or the standard OpenAI truncation (40-char max) based on the provider.
 func (p *OpenAIProvider) wireToolCallID(id string) string {
-	if p.name == "mistral" || p.providerType == "mistral" {
+	if p.isMistralEndpoint() {
 		return normalizeMistralToolCallID(id)
 	}
 	return truncateToolCallID(id)

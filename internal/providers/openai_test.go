@@ -802,3 +802,67 @@ func TestBuildRequestBody_OllamaThinkingEnabledOverrideTakesPrecedenceOverLevel(
 		t.Fatalf("expected think=false when provider override is false, got %v (present=%v)", think, ok)
 	}
 }
+
+func TestBuildRequestBody_MistralStrictWireFormat(t *testing.T) {
+	p := NewOpenAIProvider("mistralai", "key", "https://api.mistral.ai/v1", "deepseek-v4-1-flash-1017").
+		WithProviderType("openai_compat")
+
+	longID := "call_85f419357e554e8983a7edb4d2317e93e15"
+	req := ChatRequest{
+		Messages: []Message{
+			{Role: "user", Content: "check sheet"},
+			{
+				Role:     "assistant",
+				Content:  "",
+				Thinking: "internal chain of thought from previous model",
+				ToolCalls: []ToolCall{{
+					ID:        longID,
+					Name:      "gws-sheets:spreadsheets:batchUpdate",
+					Arguments: map[string]any{"a": 1},
+				}},
+			},
+			{
+				Role:       "tool",
+				ToolCallID: longID,
+				Content:    `{"ok":true}`,
+			},
+		},
+		Options: map[string]any{
+			OptThinkingLevel: "high",
+		},
+	}
+
+	body := p.buildRequestBody("deepseek-v4-1-flash-1017", req, true)
+
+	if _, has := body["stream_options"]; has {
+		t.Fatal("Mistral request must not include stream_options")
+	}
+	if _, has := body[OptReasoningEffort]; has {
+		t.Fatal("Mistral request must not include reasoning_effort")
+	}
+
+	msgs, ok := body["messages"].([]map[string]any)
+	if !ok || len(msgs) != 3 {
+		t.Fatalf("expected 3 messages, got %T len=%d", body["messages"], len(msgs))
+	}
+	for i, msg := range msgs {
+		if _, has := msg["reasoning_content"]; has {
+			t.Fatalf("messages[%d] must not include reasoning_content on Mistral", i)
+		}
+	}
+
+	toolCalls := msgs[1]["tool_calls"].([]map[string]any)
+	assistantID := toolCalls[0]["id"].(string)
+	toolResultID := msgs[2]["tool_call_id"].(string)
+	if assistantID != toolResultID {
+		t.Fatalf("IDs must match: tool_calls.id=%q tool_call_id=%q", assistantID, toolResultID)
+	}
+	if !mistralWireIDRe.MatchString(assistantID) {
+		t.Fatalf("mistral wire id %q must be 9 hex chars", assistantID)
+	}
+
+	fn := toolCalls[0]["function"].(map[string]any)
+	if got := fn["name"]; got != "gws-sheets_spreadsheets_batchUpdate" {
+		t.Fatalf("function.name = %v, want gws-sheets_spreadsheets_batchUpdate", got)
+	}
+}

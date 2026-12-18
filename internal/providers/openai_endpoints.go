@@ -12,6 +12,24 @@ func isOpenAINativeEndpoint(apiBase string) bool {
 	return strings.Contains(lower, "api.openai.com")
 }
 
+// isMistralEndpoint returns true for Mistral AI endpoints (api.mistral.ai).
+// Mistral uses strict Pydantic validation (extra="forbid"): it rejects unknown
+// fields such as assistant "reasoning_content", top-level "stream_options" and
+// "reasoning_effort", and requires 9-char alphanumeric tool_call_ids.
+func (p *OpenAIProvider) isMistralEndpoint() bool {
+	b := strings.ToLower(p.apiBase)
+	if strings.Contains(b, "mistral.ai") {
+		return true
+	}
+	if strings.Contains(strings.ToLower(strings.TrimSpace(p.providerType)), "mistral") {
+		return true
+	}
+	if strings.Contains(strings.ToLower(p.name), "mistral") {
+		return true
+	}
+	return false
+}
+
 // isFireworksEndpoint returns true for Fireworks AI endpoints.
 // Fireworks requires stream=true for max_tokens > 4096.
 func (p *OpenAIProvider) isFireworksEndpoint() bool {

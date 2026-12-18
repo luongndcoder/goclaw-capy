@@ -4,8 +4,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 )
+
+var invalidMistralToolNameChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+func sanitizeMistralToolName(name string) string {
+	s := invalidMistralToolNameChars.ReplaceAllString(name, "_")
+	if s == "" {
+		return "unknown_tool"
+	}
+	return s
+}
 
 func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream bool) map[string]any {
 	// Gemini 2.5+: collapse tool_call cycles missing thought_signature.
@@ -78,11 +89,14 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 		// is enabled but reasoning_content is missing in assistant tool call message".
 		// DeepSeek enforces the same rule, but only once the conversation is in
 		// thinking mode (historyHasReasoning).
-		wireAssistantReasoning := openAIWireAssistantReasoningContent(model)
-		if miniMaxSupportsReasoningEffort(modelFamily(model)) {
-			wireAssistantReasoning = p.isMiniMaxEndpoint()
-		} else if p.isMiniMaxEndpoint() && strings.EqualFold(modelFamily(model), "minimax-m3") {
-			wireAssistantReasoning = true
+		isMistral := p.isMistralEndpoint()
+		wireAssistantReasoning := !isMistral && openAIWireAssistantReasoningContent(model)
+		if !isMistral {
+			if miniMaxSupportsReasoningEffort(modelFamily(model)) {
+				wireAssistantReasoning = p.isMiniMaxEndpoint()
+			} else if p.isMiniMaxEndpoint() && strings.EqualFold(modelFamily(model), "minimax-m3") {
+				wireAssistantReasoning = true
+			}
 		}
 		if m.Role == "assistant" && wireAssistantReasoning {
 			switch {
@@ -141,8 +155,12 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 			toolCalls := make([]map[string]any, len(m.ToolCalls))
 			for i, tc := range m.ToolCalls {
 				argsJSON, _ := json.Marshal(tc.Arguments)
+				toolName := tc.Name
+				if isMistral {
+					toolName = sanitizeMistralToolName(toolName)
+				}
 				fn := map[string]any{
-					"name":      tc.Name,
+					"name":      toolName,
 					"arguments": string(argsJSON),
 				}
 				if sig := tc.Metadata["thought_signature"]; sig != "" {
@@ -242,8 +260,8 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 		}
 	}
 
-	// Together returns HTTP 400 on some requests when stream_options is present.
-	if stream && !p.isTogetherEndpoint() {
+	// Together and Mistral reject stream_options with HTTP 400/422.
+	if stream && !p.isTogetherEndpoint() && !p.isMistralEndpoint() {
 		body["stream_options"] = map[string]any{
 			"include_usage": true,
 		}
@@ -297,7 +315,7 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 	if level, ok := req.Options[OptThinkingLevel].(string); ok && level != "" && level != "off" {
 		// Adaptive MiniMax models are registered for runtime resolution, but their wire field
 		// remains native-endpoint-only and is handled by the guarded block below.
-		if !miniMaxSupportsReasoningEffort(capabilityModel) && openAIModelSupportsReasoningEffort(model) &&
+		if !p.isMistralEndpoint() && !miniMaxSupportsReasoningEffort(capabilityModel) && openAIModelSupportsReasoningEffort(model) &&
 			(len(req.Tools) == 0 || !reasoningEffortRejectedWithTools(model)) {
 			body[OptReasoningEffort] = level
 		}
